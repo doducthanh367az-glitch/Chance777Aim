@@ -1,0 +1,234 @@
+-- Forsaken Third-Person Hard-Lock Aim (Killer Only - No ShiftLock)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Camera = workspace.CurrentCamera
+local player = Players.LocalPlayer
+
+local AIM_ENABLED = false
+local THIRD_PERSON_DIST = 10
+local THIRD_PERSON_HEIGHT = 2.5
+local ROTATE_CHARACTER = true
+
+local KILLER_KEYWORDS = {
+	"killer", "jason", "c00lkidd", "1x1x1x1", "john doe", "johndoe", "noli", "slasher", "azure", "guest666"
+}
+
+local function hasKillerKeyword(str)
+	if type(str) ~= "string" then return false end
+	local lower = string.lower(str)
+	for _, kw in ipairs(KILLER_KEYWORDS) do
+		if string.find(lower, kw, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function isConfirmedKiller(model, plr)
+	if not model or model == player.Character then return false end
+
+	-- 1. Kiểm tra cấu trúc folder chuẩn của Forsaken (workspace.Players.Killers)
+	local playersFolder = workspace:FindFirstChild("Players")
+	if playersFolder then
+		local killersFolder = playersFolder:FindFirstChild("Killers")
+		if killersFolder and model:IsDescendantOf(killersFolder) then
+			return true
+		end
+		local survivorsFolder = playersFolder:FindFirstChild("Survivors")
+		if survivorsFolder and model:IsDescendantOf(survivorsFolder) then
+			return false
+		end
+	end
+
+	-- 2. Kiểm tra qua Player Team / Attribute
+	if plr then
+		if plr.Team then
+			local tName = string.lower(plr.Team.Name)
+			if string.find(tName, "survivor", 1, true) or string.find(tName, "lobby", 1, true) then
+				return false
+			end
+			if hasKillerKeyword(tName) then
+				return true
+			end
+		end
+		if plr:GetAttribute("IsKiller") == true then return true end
+		local pRole = plr:GetAttribute("Role") or plr:GetAttribute("Team")
+		if pRole and hasKillerKeyword(tostring(pRole)) then
+			return true
+		end
+	end
+
+	-- 3. Kiểm tra trực tiếp trên Model của nhân vật
+	if model:GetAttribute("IsKiller") == true then return true end
+	local mRole = model:GetAttribute("Role") or model:GetAttribute("Killer")
+	if mRole and hasKillerKeyword(tostring(mRole)) then
+		return true
+	end
+	if model.Parent and hasKillerKeyword(model.Parent.Name) then
+		return true
+	end
+
+	return false
+end
+
+local function getAimPart(model)
+	if not model then return nil end
+	return model:FindFirstChild("HumanoidRootPart")
+		or model:FindFirstChild("Torso")
+		or model:FindFirstChild("UpperTorso")
+		or model:FindFirstChild("Head")
+end
+
+local function getKillerTarget()
+	local myChar = player.Character
+	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	if not myRoot then return nil end
+
+	local bestTarget = nil
+	local bestDist = math.huge
+
+	-- Quét ưu tiên trong workspace.Players.Killers nếu tồn tại
+	local playersFolder = workspace:FindFirstChild("Players")
+	local killersFolder = playersFolder and playersFolder:FindFirstChild("Killers")
+	if killersFolder then
+		for _, model in ipairs(killersFolder:GetChildren()) do
+			if model:IsA("Model") and model ~= myChar then
+				local hum = model:FindFirstChildOfClass("Humanoid")
+				local part = getAimPart(model)
+				if hum and hum.Health > 0 and part then
+					local dist = (part.Position - myRoot.Position).Magnitude
+					if dist < bestDist then
+						bestDist = dist
+						bestTarget = part
+					end
+				end
+			end
+		end
+		if bestTarget then
+			return bestTarget
+		end
+	end
+
+	-- Quét toàn bộ Players (chỉ lấy ai xác nhận là Killer)
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= player and p.Character then
+			local hum = p.Character:FindFirstChildOfClass("Humanoid")
+			local part = getAimPart(p.Character)
+			if hum and hum.Health > 0 and part and isConfirmedKiller(p.Character, p) then
+				local dist = (part.Position - myRoot.Position).Magnitude
+				if dist < bestDist then
+					bestDist = dist
+					bestTarget = part
+				end
+			end
+		end
+	end
+
+	return bestTarget
+end
+
+-- Khóa cứng Camera ở mức ưu tiên cao nhất (sau camera mặc định của Roblox)
+local BIND_NAME = "ForsakenHardLockAim"
+
+local function updateHardLock()
+	if not AIM_ENABLED then return end
+
+	local myChar = player.Character
+	local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+	local myHum = myChar and myChar:FindFirstChildOfClass("Humanoid")
+	if not myRoot or not myHum or myHum.Health <= 0 then return end
+
+	local targetPart = getKillerTarget()
+	if not targetPart then
+		-- Không tìm thấy Killer thì trả camera về bình thường, tuyệt đối không aim Survivor
+		if Camera.CameraType == Enum.CameraType.Scriptable then
+			Camera.CameraType = Enum.CameraType.Custom
+		end
+		return
+	end
+
+	local targetPos = targetPart.Position
+	local pivotPos = myRoot.Position + Vector3.new(0, THIRD_PERSON_HEIGHT, 0)
+	local diff = targetPos - pivotPos
+	if diff.Magnitude < 0.01 then return end
+	local aimDir = diff.Unit
+
+	local desiredCamPos = pivotPos - (aimDir * THIRD_PERSON_DIST)
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = { myChar }
+	local wallHit = workspace:Raycast(pivotPos, desiredCamPos - pivotPos, rayParams)
+	if wallHit then
+		desiredCamPos = wallHit.Position + (wallHit.Normal * 0.5)
+	end
+
+	-- Dính chặt 100% không độ trễ
+	Camera.CameraType = Enum.CameraType.Scriptable
+	Camera.CFrame = CFrame.lookAt(desiredCamPos, targetPos)
+
+	if ROTATE_CHARACTER then
+		local flatLook = Vector3.new(targetPos.X, myRoot.Position.Y, targetPos.Z)
+		if (flatLook - myRoot.Position).Magnitude > 0.05 then
+			myRoot.CFrame = CFrame.lookAt(myRoot.Position, flatLook)
+		end
+	end
+end
+
+pcall(function()
+	RunService:UnbindFromRenderStep(BIND_NAME)
+end)
+RunService:BindToRenderStep(BIND_NAME, Enum.RenderPriority.Camera.Value + 10, updateHardLock)
+
+local function setAimState(state)
+	AIM_ENABLED = state
+	if not AIM_ENABLED and Camera.CameraType == Enum.CameraType.Scriptable then
+		Camera.CameraType = Enum.CameraType.Custom
+	end
+end
+
+-- GUI bật/tắt gọn trên mobile
+local playerGui = player:WaitForChild("PlayerGui")
+if playerGui:FindFirstChild("ForsakenKillerAimGui") then
+	playerGui.ForsakenKillerAimGui:Destroy()
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "ForsakenKillerAimGui"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 99999
+gui.Parent = playerGui
+
+local btn = Instance.new("TextButton")
+btn.Size = UDim2.new(0, 125, 0, 40)
+btn.Position = UDim2.new(1, -140, 0, 75)
+btn.BackgroundColor3 = Color3.fromRGB(200, 50, 50)
+btn.TextColor3 = Color3.new(1, 1, 1)
+btn.Font = Enum.Font.GothamBold
+btn.TextSize = 13
+btn.Text = "KILLER AIM: OFF"
+btn.Active = true
+btn.Draggable = true
+btn.Parent = gui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = btn
+
+btn.MouseButton1Click:Connect(function()
+	local nextState = not AIM_ENABLED
+	setAimState(nextState)
+	btn.Text = nextState and "KILLER AIM: ON" or "KILLER AIM: OFF"
+	btn.BackgroundColor3 = nextState and Color3.fromRGB(0, 175, 90) or Color3.fromRGB(200, 50, 50)
+end)
+
+UserInputService.InputBegan:Connect(function(input, processed)
+	if processed then return end
+	if input.KeyCode == Enum.KeyCode.F then
+		local nextState = not AIM_ENABLED
+		setAimState(nextState)
+		btn.Text = nextState and "KILLER AIM: ON" or "KILLER AIM: OFF"
+		btn.BackgroundColor3 = nextState and Color3.fromRGB(0, 175, 90) or Color3.fromRGB(200, 50, 50)
+	end
+end)
